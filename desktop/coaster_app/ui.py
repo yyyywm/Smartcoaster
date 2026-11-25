@@ -63,6 +63,7 @@ class App(tk.Tk):
         settings = store.load_settings()
         last, alert, progress = store.load_runtime()
         self.core = HydrationCore(settings, last)
+        self.cup_baseline_day = store.load_cup_baseline_day()
         if alert is not None or progress:
             store.save_runtime(last, None, 0)
         self.core.begin_session(datetime.now().astimezone())
@@ -746,20 +747,38 @@ class App(tk.Tk):
                 self.device_state = state
                 self.last_frame_at = now
             return
+        if frame.get("event") == "cup_placed":
+            weight = frame.get("weight_g")
+            if (not isinstance(weight, (int, float)) or isinstance(weight, bool)
+                    or not math.isfinite(weight) or not 0 < weight <= 8000):
+                return
+            if self.cup_baseline_day != now.date():
+                # Firmware sends drink/refill BEFORE cup_placed, then adopts
+                # this stable weight as its next reference. Never zero the sensor.
+                self.store.save_cup_baseline_day(now.date())
+                self.cup_baseline_day = now.date()
+                self.core.register_refill(now)
+                self._persist_runtime()
+                self._hide_alert()
+            return
         if frame.get("event") == "refill":
             amount = frame.get("ml")
             if (not isinstance(amount, (int, float)) or isinstance(amount, bool)
                     or not math.isfinite(amount) or not 0 < amount <= 8000):
                 return
+            if self.cup_baseline_day != now.date():
+                return  # Finish the daily baseline only once the cup is placed.
             self.core.register_refill(now)
             self._persist_runtime()
             self._hide_alert()
             return
         if frame.get("event") == "drink":
             amount = frame.get("ml")
-            if (not isinstance(amount, (int, float)) or not math.isfinite(amount)
+            if (not isinstance(amount, (int, float)) or isinstance(amount, bool) or not math.isfinite(amount)
                     or not 0 < amount <= 3000):
                 return
+            if self.cup_baseline_day != now.date():
+                return  # The first return can include yesterday's discarded water.
             estimated = bool(frame.get("estimated", False))
             self.store.add_drink(now, float(amount), estimated)
             self.records_dirty = True

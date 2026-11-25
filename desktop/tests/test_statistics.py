@@ -82,6 +82,7 @@ class StatisticsUITests(unittest.TestCase):
                     self.assertTrue(canvas.find_withtag("today"))
 
                     # New drinks update the open calendar; deleting and saving goals also refresh it.
+                    app._handle_frame({"event": "cup_placed", "weight_g": 1500}, datetime(2026, 11, 15))
                     app._handle_frame({"event": "drink", "ml": 1000, "estimated": 0}, datetime(2026, 11, 15))
                     app._render()
                     self.assertEqual(item(15, "status"), "达标")

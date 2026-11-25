@@ -79,6 +79,88 @@ class FakeSerialFeed:
 
 
 class ReminderWindowTests(unittest.TestCase):
+    def test_first_daily_return_never_counts_water_and_restarts_reminder(self):
+        # Firmware settles in this order: drink/refill (if any), cup_placed.
+        for event, amount, weight in (("drink", 100, 220),
+                                      ("refill", 300, 620),
+                                      (None, 0, 320)):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as directory:
+                store = Store(Path(directory) / "ui.db")
+                store.save_settings(Settings(cup_tare_g=120, cup_full_g=620))
+                messages = queue.Queue()
+                app = App(store, FakeSerialFeed("COM7", messages), messages)
+                try:
+                    now = datetime(2026, 11, 25, 10).astimezone()
+                    app.core.alert_started = now - timedelta(minutes=1)
+                    app._handle_frame({"status": {"state": "stable", "weight_g": 320}}, now)
+                    self.assertIsNone(store.load_cup_baseline_day())
+                    app._handle_frame({"event": "cup_removed", "weight_g": 320}, now)
+                    if event:
+                        app._handle_frame({"event": event, "ml": amount}, now)
+                    self.assertTrue(app.core.alert_active)
+                    app._handle_frame({"event": "cup_placed", "weight_g": weight}, now)
+                    app._handle_frame({"status": {"state": "stable", "weight_g": weight}}, now)
+                    self.assertFalse(app.core.alert_active)
+                    self.assertEqual(app.core.due_at(now), now + timedelta(minutes=45))
+                    self.assertEqual(store.today_totals(now), (0, 0))
+                    self.assertEqual(store.load_cup_baseline_day(), now.date())
+                    self.assertEqual(app.core.water_ml(app.weight_g, app.device_state), weight - 120)
+                    self.assertEqual(store.load_settings().cup_full_g, 620)
+                    # A subsequent confirmed drink is counted normally.
+                    later = now + timedelta(minutes=10)
+                    app._handle_frame({"event": "drink", "ml": 50}, later)
+                    app._handle_frame({"event": "cup_placed", "weight_g": weight - 50}, later)
+                    self.assertEqual(store.today_totals(now), (50, 0))
+                finally:
+                    app._shutdown()
+
+    def test_daily_baseline_survives_restart_and_reconnect_but_not_midnight(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ui.db"
+            day = datetime(2026, 11, 25, 23, 59).astimezone()
+            for restarting in (False, True):
+                store = Store(path)
+                messages = queue.Queue()
+                app = App(store, FakeSerialFeed("COM7", messages), messages)
+                try:
+                    if not restarting:
+                        app._handle_frame({"event": "cup_placed", "weight_g": 620}, day)
+                    messages.put(("connection", False, "offline"))
+                    messages.put(("connection", True, "COM7"))
+                    app._consume_messages(day)
+                    app._handle_frame({"event": "drink", "ml": 50}, day)
+                    self.assertEqual(store.today_totals(day), (100 if restarting else 50, 0))
+                    if restarting:
+                        # Cup removed before midnight and returned the next day.
+                        app._handle_frame({"event": "cup_removed"}, day)
+                        tomorrow = day + timedelta(minutes=2)
+                        app._handle_frame({"status": {"state": "no_cup", "weight_g": 0}}, tomorrow)
+                        app._handle_frame({"event": "drink", "ml": 200}, tomorrow)
+                        self.assertEqual(store.today_totals(tomorrow), (0, 0))
+                        app._handle_frame({"event": "cup_placed", "weight_g": 320}, tomorrow)
+                        app._handle_frame({"event": "drink", "ml": 30}, tomorrow)
+                        self.assertEqual(store.today_totals(tomorrow), (30, 0))
+                finally:
+                    app._shutdown()
+
+    def test_stable_status_or_invalid_placement_does_not_consume_daily_protection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ui.db"
+            now = datetime(2026, 11, 25, 10).astimezone()
+            for _ in range(2):  # Restart while the day's first return is still pending.
+                store = Store(path)
+                messages = queue.Queue()
+                app = App(store, FakeSerialFeed("COM7", messages), messages)
+                try:
+                    app._handle_frame({"status": {"state": "stable", "weight_g": 320}}, now)
+                    for weight in (None, True, 0, -1, float("nan"), float("inf"), 8001):
+                        app._handle_frame({"event": "cup_placed", "weight_g": weight}, now)
+                    app._handle_frame({"event": "drink", "ml": 100}, now)
+                    self.assertEqual(store.today_totals(now), (0, 0))
+                    self.assertIsNone(store.load_cup_baseline_day())
+                finally:
+                    app._shutdown()
+
     def test_refill_after_unobserved_drink_ends_reminder_without_counting_water(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(Path(directory) / "ui.db")
@@ -86,6 +168,7 @@ class ReminderWindowTests(unittest.TestCase):
             app = App(store, DemoFeed(messages), messages)
             try:
                 now = datetime.now().astimezone()
+                app._handle_frame({"event": "cup_placed", "weight_g": 320}, now)
                 app.core.alert_started = now
                 app.connection = True
                 app.last_frame_at = now
@@ -107,6 +190,7 @@ class ReminderWindowTests(unittest.TestCase):
             app = App(store, DemoFeed(messages), messages)
             try:
                 now = datetime.now().astimezone()
+                app._handle_frame({"event": "cup_placed", "weight_g": 320}, now)
                 app.core.alert_started = now
                 app.connection = True
                 app.last_frame_at = now
@@ -203,6 +287,7 @@ class ReminderWindowTests(unittest.TestCase):
                 self.assertEqual(store.load_settings().reminder_image_mode, "contain")
                 source.unlink()
                 app._show_view("overview")
+                app._handle_frame({"event": "cup_placed", "weight_g": 320}, datetime.now().astimezone())
                 app.core.alert_started = datetime.now().astimezone()
                 app.connection = True
                 app.last_frame_at = datetime.now().astimezone()
@@ -682,6 +767,7 @@ class ReminderWindowTests(unittest.TestCase):
                 app.alert_window.event_generate("<Control-Shift-Q>")
                 self.assertIsNone(app.alert_window)
                 self.assertTrue(app.winfo_exists())
+                app._handle_frame({"event": "cup_placed", "weight_g": 620}, now)
                 app.core.alert_started = now
                 app._tick()
                 app._handle_frame({"event": "drink", "ml": 200, "estimated": 1}, now)

@@ -278,6 +278,9 @@ static void test_drink_diff(void)
 
     coaster_event_t *drink = sim_last_of(&s, COASTER_EVT_DRINK);
     CHECK_TRUE(drink != NULL, "应有 drink 事件");
+    coaster_event_t *placed = sim_last_of(&s, COASTER_EVT_CUP_PLACED);
+    CHECK_TRUE(drink != NULL && placed != NULL && drink < placed,
+               "桌面端每日保护依赖 drink 在 cup_placed 之前发送");
     if (drink) {
         CHECK_FLOAT(drink->drink_ml, 150.0f, 1.5f, "喝水量应为 150ml");
         CHECK_FALSE(drink->estimated, "非续杯估计，estimated 应为 false");

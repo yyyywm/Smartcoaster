@@ -114,8 +114,10 @@ class DemoFeed:
         with self.lock:
             self.weight_g = max(60.0, self.weight_g - ml)
             weight = self.weight_g
+        self.messages.put(("frame", {"event": "cup_removed"}))
         self.messages.put(("frame", {"event": "drink", "ml": ml,
                                       "estimated": 0, "weight_g": weight}))
+        self.messages.put(("frame", {"event": "cup_placed", "weight_g": weight}))
 
     def _run(self) -> None:
         while not self.stop_event.is_set():

@@ -36,6 +36,7 @@ HX711 → 固件状态机 → USB JSON Lines → SerialFeed → 消息队列
 默认目录：Windows 为 `%LOCALAPPDATA%\SmartCoaster`，其他系统为 `~/.local/share/SmartCoaster`。通过 `--db 路径` 可指定独立数据库；相对路径按启动工作目录解释。
 
 - `kv(key, value)`：JSON 格式设置、上次达标时间等运行状态。
+- `kv.cup_baseline_day`：本机日期，当天首次放杯保护已完成的日期；独立于饮水记录与提醒运行状态保存。
 - `drinks(id, at, day, ml, estimated)`：记录时间、采集时本机日期、毫升数及旧估算标志。
 - `reminder_images/`：数据库旁的用户背景图片副本。
 
@@ -54,6 +55,8 @@ HX711 → 固件状态机 → USB JSON Lines → SerialFeed → 消息队列
 - `main/coaster_main.c`：采样、共享状态保护、事件分发和命令处理。
 
 `session_ml` 只代表本次上电累计，不替代逐日记录。拿杯期间喝水又加水无法从两次称重反推实际饮水量；补水只重置桌面端提醒计时，不增加日/月累计。
+
+桌面端每日首次放杯前暂停饮水记账，由 `cup_placed` 完成当日保护，并重置提醒间隔。固件自然采用放回后的稳定重量作为新参考，不修改称重零点和标定。桌面端必须在处理 `drink` / `refill` 时先检查完成日期，不能等 `cup_placed` 到达后再撤销记录；事件顺序与离线限制见 [协议](PROTOCOL.md)。
 
 ## CAD
 

@@ -48,6 +48,13 @@ class Store:
     def save_settings(self, settings: Settings) -> None:
         self._put("settings", settings.to_dict())
 
+    def load_cup_baseline_day(self) -> date | None:
+        saved = self._get("cup_baseline_day")
+        return date.fromisoformat(saved) if saved else None
+
+    def save_cup_baseline_day(self, day: date) -> None:
+        self._put("cup_baseline_day", day.isoformat())
+
     def load_runtime(self) -> tuple[datetime | None, datetime | None, float]:
         data = self._get("runtime") or {}
         def timestamp(key):

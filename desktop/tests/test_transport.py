@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from coaster_app.transport import SerialFeed, available_ports
+from coaster_app.transport import DemoFeed, SerialFeed, available_ports
 
 
 class FakePort:
@@ -31,6 +31,16 @@ class FakePort:
 
 
 class TransportTests(unittest.TestCase):
+    def test_demo_drink_uses_firmware_return_event_order(self):
+        messages = queue.Queue()
+        feed = DemoFeed(messages)
+        feed.simulate_drink(50)
+        frames = [messages.get_nowait()[1] for _ in range(3)]
+        self.assertEqual([frame["event"] for frame in frames],
+                         ["cup_removed", "drink", "cup_placed"])
+        self.assertEqual(frames[1]["weight_g"], frames[2]["weight_g"])
+        self.assertEqual(frames[1]["ml"], 50)
+
     def test_calibration_command_is_written_as_json_line(self):
         port = FakePort()
         messages = queue.Queue()
