@@ -10,6 +10,7 @@ import sys
 import unittest
 
 from coaster_app import __version__
+from coaster_app.diagnostics import LOG, diagnostic_logging
 from coaster_app.storage import Store, default_database_path, saved_database_path
 from coaster_app.transport import DemoFeed, SerialFeed, available_ports
 
@@ -45,6 +46,15 @@ def main(argv: list[str] | None = None) -> int:
             print("缺少 pyserial：pip install -r desktop/requirements.txt", file=sys.stderr)
             return 1
 
+    with diagnostic_logging(default_database_path().parent / "logs", demo=args.simulate) as log_path:
+        LOG.info("app.start version=%s demo=%s db_override=%s", __version__, args.simulate, args.db is not None)
+        try:
+            return run_app(args, log_path)
+        finally:
+            LOG.info("app.stop")
+
+
+def run_app(args: argparse.Namespace, log_path: Path | None) -> int:
     from coaster_app.ui import App
 
     messages: queue.Queue = queue.Queue()
@@ -58,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
             path = path.with_name("demo.db")
         store = Store(path, existing=saved is not None)
     except (OSError, ValueError, sqlite3.Error) as exc:
+        LOG.error("database.open_failed error=%r", exc)
         import tkinter as tk
         from tkinter import messagebox
 
@@ -72,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     app = None
     try:
-        app = App(store, feed, messages, can_change_data_directory=args.db is None and not args.simulate)
+        app = App(store, feed, messages, can_change_data_directory=args.db is None and not args.simulate,
+                  log_path=log_path)
         app.mainloop()
     finally:
         if app is not None and not app._closing:

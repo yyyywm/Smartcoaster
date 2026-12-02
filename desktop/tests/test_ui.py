@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import ctypes
 import queue
+import sqlite3
 import sys
 import tempfile
 import tkinter as tk
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from coaster_app import __version__
+from coaster_app.diagnostics import diagnostic_logging
 from coaster_app.displays import monitor_bounds
 from coaster_app.model import Settings
 from coaster_app.storage import Store, saved_database_path
@@ -80,6 +82,40 @@ class FakeSerialFeed:
 
 
 class ReminderWindowTests(unittest.TestCase):
+    def test_diagnostic_log_distinguishes_skipped_failed_and_saved_drinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = Store(root / "coaster.db")
+            messages = queue.Queue()
+            with diagnostic_logging(root / "logs", demo=False) as log_path:
+                app = App(store, FakeSerialFeed("COM7", messages), messages, log_path=log_path)
+                try:
+                    now = datetime.now().astimezone()
+                    frames = [
+                        {"status": {"state": "stable", "weight_g": 470, "session_ml": 0}},
+                        {"status": {"state": "stable", "weight_g": 30, "session_ml": 0}},
+                        {"status": {"state": "stable", "weight_g": 30, "session_ml": 0}},
+                        {"event": "drink", "weight_g": 450, "ml": 20},
+                        {"event": "cup_placed", "weight_g": 450},
+                        {"event": "drink", "weight_g": 425, "ml": 25},
+                    ]
+                    for frame in frames:
+                        messages.put(("frame", frame))
+                    app._consume_messages(now)
+                    with patch.object(store, "add_drink", side_effect=sqlite3.OperationalError("disk full")):
+                        with self.assertRaises(sqlite3.OperationalError):
+                            app._handle_frame({"event": "drink", "ml": 5}, now)
+                    self.assertEqual(store.today_totals(now), (25, 0))
+                finally:
+                    app._shutdown()
+            log = log_path.read_text(encoding="utf-8")
+            self.assertEqual(log.count("weight_g=30.0"), 1)
+            self.assertIn("drink.ignored reason=daily_first_placement_pending", log)
+            self.assertIn("reminder.reset reason=daily_first_placement", log)
+            self.assertIn("drink.saved ml=25", log)
+            self.assertIn("drink.write_failed ml=5", log)
+            self.assertNotIn("drink.saved ml=5", log)
+
     def test_change_storage_directory_keeps_history_and_routes_new_records(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"LOCALAPPDATA": directory}):
             root = Path(directory)

@@ -31,6 +31,22 @@ class FakePort:
 
 
 class TransportTests(unittest.TestCase):
+    def test_colored_firmware_sensor_timeout_is_logged_without_forwarding_it(self):
+        port = FakePort()
+        frames = iter([b"\x1b[0;33mW (100) coaster: HX711 read timeout\x1b[0m\n"] * 2)
+        read_status = port.read_until
+        port.read_until = lambda *args: next(frames, None) or read_status(*args)
+        messages = queue.Queue()
+        with patch("serial.Serial", return_value=port), self.assertLogs("smartcoaster") as log:
+            feed = SerialFeed("COM7", messages)
+            feed.start()
+            try:
+                self.assertEqual(messages.get(timeout=2), ("connection", True, "COM7"))
+                self.assertEqual(messages.get(timeout=2)[1]["status"]["state"], "stable")
+            finally:
+                feed.stop()
+        self.assertEqual(log.output, ["WARNING:smartcoaster:firmware.hx711_timeout port='COM7'"])
+
     def test_demo_drink_uses_firmware_return_event_order(self):
         messages = queue.Queue()
         feed = DemoFeed(messages)

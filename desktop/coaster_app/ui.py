@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from pathlib import Path
 import math
+import os
 import queue
 import sqlite3
 import sys
@@ -20,6 +21,7 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import ImageTk
 
 from .displays import monitor_bounds, position_window
+from .diagnostics import LOG
 from .calendar_view import ACHIEVED, MISSED, EMPTY, DrinkingCalendar
 from .model import HydrationCore, Settings
 from .reminder_image import frost_text_panel, import_picture, load_picture, render_picture
@@ -52,10 +54,13 @@ IMAGE_MODES = {"智能适配": "smart", "铺满（会裁切）": "cover", "完�
 
 
 class App(tk.Tk):
-    def __init__(self, store: Store, feed, messages: queue.Queue, *, can_change_data_directory=False):
+    def __init__(self, store: Store, feed, messages: queue.Queue, *,
+                 can_change_data_directory=False, log_path: Path | None = None):
         super().__init__()
         self.store = store
         self.can_change_data_directory = can_change_data_directory
+        self.log_path = log_path
+        self._last_logged_status: tuple[str, float, float] | None = None
         self.feed = feed
         self.demo_mode = isinstance(feed, DemoFeed)
         self.messages = messages
@@ -67,6 +72,8 @@ class App(tk.Tk):
         last, alert, progress = store.load_runtime()
         self.core = HydrationCore(settings, last)
         self.cup_baseline_day = store.load_cup_baseline_day()
+        LOG.info("app.settings empty_g=%r full_g=%r cup_baseline_day=%s interval_min=%s",
+                 settings.cup_tare_g, settings.cup_full_g, self.cup_baseline_day, settings.interval_min)
         if alert is not None or progress:
             store.save_runtime(last, None, 0)
         self.core.begin_session(datetime.now().astimezone())
@@ -372,6 +379,8 @@ class App(tk.Tk):
             side="left", fill="x", expand=True)
         actions = tk.Frame(recent_panel, bg=PANEL)
         actions.pack(fill="x", pady=(0, 8))
+        SoftButton(actions, text="诊断日志", command=self._open_log_directory,
+                   bg=PANEL_ALT, fg=TEXT, padx=12, pady=5).pack(side="right")
         for label, callback in (("导出 CSV", self._export_records),
                                 ("删除选中", self._delete_selected),
                                 ("清空今日", lambda: self._clear_records("today")),
@@ -540,6 +549,21 @@ class App(tk.Tk):
             return
         self.records_status.set(f"已导出 {count} 条记录：{Path(path).name}")
 
+    def _open_log_directory(self) -> None:
+        if self.log_path is None:
+            self.records_status.set("本次未能创建诊断日志，请检查本机数据目录的写入权限。")
+            return
+        directory = str(self.log_path.parent)
+        if sys.platform == "win32":
+            try:
+                os.startfile(directory)
+                return
+            except OSError:
+                pass
+        self.clipboard_clear()
+        self.clipboard_append(directory)
+        self.records_status.set("已复制诊断日志目录。")
+
     def _change_data_directory(self) -> None:
         if self.image_path_var.get() != self.core.settings.reminder_image_path:
             self.records_status.set("请先保存设置中的提醒背景，再更改目录。")
@@ -681,6 +705,7 @@ class App(tk.Tk):
         self.zero_pending = None
         self.zero_in_flight_at = time.monotonic()
         self.zero_button.configure(text="正在归零…", state="disabled")
+        LOG.info("calibration.zero_requested state=%s weight_g=%r", self.device_state, self.weight_g)
         self.feed.send_command({"cmd": "calibrate_empty"})
         self._set_action_status("正在等待杯垫归零结果…")
 
@@ -688,6 +713,8 @@ class App(tk.Tk):
         if (self.core.settings.cup_tare_g is not None and self.feed is not None
                 and hasattr(self.feed, "send_command")):
             self.calibration_sync_error = False
+            LOG.info("calibration.sync_requested empty_g=%r full_g=%r",
+                     self.core.settings.cup_tare_g, self.core.settings.cup_full_g)
             self.feed.send_command({"cmd": "set_cup_calibration",
                                     "empty_g": self.core.settings.cup_tare_g or 0,
                                     "full_g": self.core.settings.cup_full_g or 0})
@@ -742,6 +769,9 @@ class App(tk.Tk):
                 and (now - self.last_frame_at).total_seconds() < 6)
 
     def _handle_frame(self, frame: dict, now: datetime) -> None:
+        ack = frame.get("ack")
+        if ack in ("calibrate_empty", "set_cup_calibration"):
+            LOG.info("calibration.ack command=%s ok=%r", ack, frame.get("ok"))
         if frame.get("ack") == "calibrate_empty":
             self.zero_in_flight_at = None
             self.zero_button.configure(text="杯垫空载归零", state="normal")
@@ -754,6 +784,8 @@ class App(tk.Tk):
                 self._reset_tare_confirmation()
                 self._reset_full_confirmation()
                 self._set_action_status("杯垫已归零；请重新记录空杯重和满杯重。")
+                if hasattr(self.feed, "send_command"):
+                    self.feed.send_command({"cmd": "get_config"})
                 self._render()
             else:
                 self._set_action_status("杯垫归零失败，请检查设备连接或固件版本。", error=True)
@@ -764,6 +796,10 @@ class App(tk.Tk):
                 self._set_action_status("设备未接受杯子标定，请更新固件或检查连接。", error=True)
             return
         config = frame.get("config")
+        if isinstance(config, dict):
+            LOG.info("device.config baseline_raw=%r scale=%r empty_g=%r full_g=%r",
+                     config.get("baseline_raw"), config.get("scale"),
+                     config.get("empty_cup_g"), config.get("full_cup_g"))
         if isinstance(config, dict) and self.core.settings.cup_tare_g is None:
             empty = config.get("empty_cup_g")
             full = config.get("full_cup_g")
@@ -786,11 +822,17 @@ class App(tk.Tk):
                 self.weight_g = float(weight)
                 self.device_state = state
                 self.last_frame_at = now
+                self._log_device_status(state, self.weight_g, status.get("session_ml"))
             return
-        if frame.get("event") == "cup_placed":
+        event = frame.get("event")
+        if event in ("cup_placed", "cup_removed", "drink", "refill"):
+            LOG.info("device.event name=%s weight_g=%r ml=%r estimated=%r",
+                     event, frame.get("weight_g"), frame.get("ml"), frame.get("estimated"))
+        if event == "cup_placed":
             weight = frame.get("weight_g")
             if (not isinstance(weight, (int, float)) or isinstance(weight, bool)
                     or not math.isfinite(weight) or not 0 < weight <= 8000):
+                LOG.warning("cup_placed.ignored reason=invalid_weight")
                 return
             if self.cup_baseline_day != now.date():
                 # Firmware sends drink/refill BEFORE cup_placed, then adopts
@@ -799,28 +841,39 @@ class App(tk.Tk):
                 self.cup_baseline_day = now.date()
                 self.core.register_refill(now)
                 self._persist_runtime()
+                LOG.info("reminder.reset reason=daily_first_placement next_due=%s", self.core.due_at(now))
                 self._hide_alert()
             return
-        if frame.get("event") == "refill":
+        if event == "refill":
             amount = frame.get("ml")
             if (not isinstance(amount, (int, float)) or isinstance(amount, bool)
                     or not math.isfinite(amount) or not 0 < amount <= 8000):
+                LOG.warning("refill.ignored reason=invalid_amount")
                 return
             if self.cup_baseline_day != now.date():
+                LOG.info("refill.ignored reason=daily_first_placement_pending")
                 return  # Finish the daily baseline only once the cup is placed.
             self.core.register_refill(now)
             self._persist_runtime()
+            LOG.info("reminder.reset reason=refill next_due=%s", self.core.due_at(now))
             self._hide_alert()
             return
-        if frame.get("event") == "drink":
+        if event == "drink":
             amount = frame.get("ml")
             if (not isinstance(amount, (int, float)) or isinstance(amount, bool) or not math.isfinite(amount)
                     or not 0 < amount <= 3000):
+                LOG.warning("drink.ignored reason=invalid_amount")
                 return
             if self.cup_baseline_day != now.date():
+                LOG.info("drink.ignored reason=daily_first_placement_pending")
                 return  # The first return can include yesterday's discarded water.
             estimated = bool(frame.get("estimated", False))
-            self.store.add_drink(now, float(amount), estimated)
+            try:
+                self.store.add_drink(now, float(amount), estimated)
+            except sqlite3.Error as exc:
+                LOG.error("drink.write_failed ml=%s estimated=%s error=%r", amount, estimated, exc)
+                raise
+            LOG.info("drink.saved ml=%s estimated=%s", amount, estimated)
             self.records_dirty = True
             was_active = self.core.alert_active
             satisfied = self.core.register_drink(now, float(amount), estimated)
@@ -829,6 +882,14 @@ class App(tk.Tk):
                 self._hide_alert()
             elif was_active:
                 self._update_alert()
+
+    def _log_device_status(self, state: str, weight_g: float, session_ml) -> None:
+        previous = self._last_logged_status
+        tick = time.monotonic()
+        if (previous is None or state != previous[0] or tick - previous[2] >= 30
+                or (state == "stable" and abs(weight_g - previous[1]) >= 5)):
+            LOG.info("device.status state=%r weight_g=%.1f session_ml=%r", state, weight_g, session_ml)
+            self._last_logged_status = (state, weight_g, tick)
 
     def _persist_runtime(self) -> None:
         self.store.save_runtime(self.core.last_qualified, self.core.alert_started,
@@ -860,13 +921,15 @@ class App(tk.Tk):
             count += 1
             if message[0] == "connection":
                 if include_connection:
-                    self.connection = bool(message[1])
-                    self.connection_detail = str(message[2])
+                    connected, detail = bool(message[1]), str(message[2])
+                    if (connected, detail) != (self.connection, self.connection_detail):
+                        LOG.info("serial.connection connected=%s detail=%r", connected, detail)
+                        self._last_logged_status = None
+                    self.connection, self.connection_detail = connected, detail
                     if self.connection:
-                        if self.core.settings.cup_tare_g is None and hasattr(self.feed, "send_command"):
+                        if hasattr(self.feed, "send_command"):
                             self.feed.send_command({"cmd": "get_config"})
-                        else:
-                            self._sync_calibration()
+                        self._sync_calibration()
                     if not self.connection:
                         self.last_frame_at = None
             elif message[0] == "frame":
@@ -876,11 +939,13 @@ class App(tk.Tk):
         if self.demo_mode:
             return
         if self.feed is not None:
+            LOG.info("serial.disconnect_requested")
             self.feed.stop()
             self._consume_messages(datetime.now().astimezone(), include_connection=False, limit=None)
             self.feed = None
         self.connection = False
         self.connection_detail = "已断开"
+        self._last_logged_status = None
         self.calibration_sync_error = False
         self.zero_pending = None
         self.zero_in_flight_at = None
@@ -920,11 +985,13 @@ class App(tk.Tk):
             if (self.zero_in_flight_at is not None and
                     time.monotonic() - self.zero_in_flight_at > 10):
                 self.zero_in_flight_at = None
+                LOG.warning("calibration.zero_timeout")
                 self.zero_button.configure(text="杯垫空载归零", state="normal")
                 self._set_action_status("等待杯垫归零响应超时，请检查连接后重试。", error=True)
             connected = self._connected(now)
             if self.active_view != "settings" and self.core.tick(now, connected):
                 self._persist_runtime()
+                LOG.info("reminder.started")
             if self.core.alert_active and connected and self.active_view != "settings":
                 self._show_alert()
             else:
@@ -1234,6 +1301,7 @@ class App(tk.Tk):
     def _dismiss_alert(self, _event=None) -> str:
         if self.core.dismiss_alert(datetime.now().astimezone()):
             self._persist_runtime()
+            LOG.info("reminder.snoozed until=%s", self.core.snoozed_until)
             self._hide_alert()
             self._render()
         return "break"

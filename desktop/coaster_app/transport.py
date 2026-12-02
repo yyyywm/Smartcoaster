@@ -7,6 +7,8 @@ import re
 import threading
 import time
 
+from .diagnostics import LOG
+
 
 def available_ports() -> list[tuple[str, str]]:
     from serial.tools import list_ports
@@ -63,6 +65,7 @@ class SerialFeed:
                 with serial.Serial(port_name, 115200, timeout=0.5, write_timeout=0.5) as port:
                     self.messages.put(("connection", True, port_name))
                     last_frame = time.monotonic()
+                    last_sensor_timeout = float("-inf")
                     command_ready_at = last_frame + 1.0
                     while not self.stop_event.is_set():
                         if time.monotonic() >= command_ready_at:
@@ -79,6 +82,14 @@ class SerialFeed:
                             continue
                         line = data.decode("utf-8", errors="replace").strip()
                         if not line.startswith("{"):
+                            line = line.removesuffix("\x1b[0m")
+                            if line.endswith("HX711 read timeout"):
+                                now = time.monotonic()
+                                if now - last_sensor_timeout >= 30:
+                                    LOG.warning("firmware.hx711_timeout port=%r", port_name)
+                                    last_sensor_timeout = now
+                            elif line.endswith("smart coaster starting"):
+                                LOG.info("firmware.start port=%r", port_name)
                             continue
                         try:
                             frame = json.loads(line)

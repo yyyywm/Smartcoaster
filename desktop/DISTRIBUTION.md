@@ -33,6 +33,12 @@ Windows 64 位免安装版，已包含 Python 运行环境及所需依赖。
 需要备份时，可先在“数据”页导出 CSV。要完整备份，请退出程序后复制“数据”页中显示的存储目录。
 分发包不包含开发者个人记录、设置、照片或固件；每台电脑独立保存数据。
 
+## 诊断日志
+
+在“数据 → 诊断日志”打开日志文件夹。正式使用的日志保存在 %LOCALAPPDATA%\SmartCoaster\logs\coaster.log，演示模式使用 demo.log。这个位置独立于自定义饮水数据库目录。
+日志记录连接、称重状态和克数、拿杯和放杯、标定、饮水是否入账以及提醒重置原因。状态变化和明显的稳定重量变化会立即记录，其他状态最多每 30 秒记录一次。单个文件以约 1 MiB 为上限，另外保留两份旧文件。
+遇到水量变化但没有入账时，记下发生时间，保留对应日期的日志。若看到 device.event 的 drink 以及 drink.ignored 或 drink.write_failed，可以据此查上位机为何没有保存。若只看到 device.status，没有 drink 事件，可先查看空载克数、连接和标定日志。日志仅留在本机，其中包含使用时间和称重信息，分享前请检查。
+
 源码与构建入口：https://github.com/yyyywm/Smartcoaster
 项目原创内容采用 MIT，见 LICENSE.txt；第三方许可见 THIRD_PARTY_NOTICES.md 和 licenses/。
 
