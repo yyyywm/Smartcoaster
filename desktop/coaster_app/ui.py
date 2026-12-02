@@ -5,9 +5,11 @@ from datetime import date, datetime
 from pathlib import Path
 import math
 import queue
+import sqlite3
 import sys
 import time
 
+from . import __version__
 from .dpi import enable_native_dpi, set_windows_app_id
 
 enable_native_dpi()
@@ -50,9 +52,10 @@ IMAGE_MODES = {"智能适配": "smart", "铺满（会裁切）": "cover", "完�
 
 
 class App(tk.Tk):
-    def __init__(self, store: Store, feed, messages: queue.Queue):
+    def __init__(self, store: Store, feed, messages: queue.Queue, *, can_change_data_directory=False):
         super().__init__()
         self.store = store
+        self.can_change_data_directory = can_change_data_directory
         self.feed = feed
         self.demo_mode = isinstance(feed, DemoFeed)
         self.messages = messages
@@ -90,7 +93,7 @@ class App(tk.Tk):
         self._statistics_signature = None
         self.delete_pending: tuple[str, float, tuple[int, ...]] | None = None
 
-        self.title("智能杯垫 · 饮水提醒")
+        self.title(f"智能杯垫 · 饮水提醒 · v{__version__}")
         self.configure(bg=BG)
         available_width = self.winfo_screenwidth() - 80
         available_height = self.winfo_screenheight() - 120
@@ -358,6 +361,15 @@ class App(tk.Tk):
 
         recent_panel = self._panel(self.views["records"], "饮水记录")
         recent_panel.pack(fill="both", expand=True)
+        location = tk.Frame(recent_panel, bg=PANEL)
+        location.pack(fill="x", pady=(0, 8))
+        self._label(location, "存储目录", 9, MUTED).pack(side="left", padx=(0, 8))
+        self.data_directory_var = tk.StringVar(value=str(self.store.path.parent))
+        if self.can_change_data_directory:
+            SoftButton(location, text="更改目录…", command=self._change_data_directory,
+                       bg=PANEL_ALT, fg=TEXT, padx=12, pady=5).pack(side="right", padx=(8, 0))
+        ttk.Entry(location, textvariable=self.data_directory_var, state="readonly").pack(
+            side="left", fill="x", expand=True)
         actions = tk.Frame(recent_panel, bg=PANEL)
         actions.pack(fill="x", pady=(0, 8))
         for label, callback in (("导出 CSV", self._export_records),
@@ -527,6 +539,34 @@ class App(tk.Tk):
             self.records_status.set(f"导出失败：{exc}")
             return
         self.records_status.set(f"已导出 {count} 条记录：{Path(path).name}")
+
+    def _change_data_directory(self) -> None:
+        if self.image_path_var.get() != self.core.settings.reminder_image_path:
+            self.records_status.set("请先保存设置中的提醒背景，再更改目录。")
+            return
+        selected = filedialog.askdirectory(parent=self, title="选择新的数据存储目录",
+                                           initialdir=self.store.path.parent, mustexist=True)
+        if not selected:
+            return
+        try:
+            destination = Path(selected).resolve() / "coaster.db"
+            if destination == self.store.path.resolve():
+                return
+            target, image_path = self.store.relocate(destination)
+        except FileExistsError:
+            self.records_status.set("目标已有数据库文件，请选其他目录，以免覆盖历史记录。")
+            return
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            messagebox.showerror("无法更改存储目录", str(exc), parent=self)
+            return
+        previous = self.store
+        self.store = target
+        self.core.settings.reminder_image_path = image_path
+        self.image_path_var.set(image_path)
+        self.data_directory_var.set(str(target.path.parent))
+        self.delete_pending = None
+        previous.close()
+        self.records_status.set("已切换存储目录，原目录中的数据保留为备份。")
 
     def _confirm_delete(self, action: str, ids: tuple[int, ...], label: str) -> bool:
         pending = self.delete_pending

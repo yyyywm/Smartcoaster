@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import queue
+import sqlite3
 import sys
 import unittest
 
-from coaster_app.storage import Store, default_database_path
+from coaster_app import __version__
+from coaster_app.storage import Store, default_database_path, saved_database_path
 from coaster_app.transport import DemoFeed, SerialFeed, available_ports
 
 
@@ -17,7 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", default="auto", help="串口名，如 COM18；默认自动查找 ESP32-C3")
     parser.add_argument("--simulate", action="store_true", help="无硬件演示")
     parser.add_argument("--list", action="store_true", help="列出可用串口")
-    parser.add_argument("--db", type=Path, default=default_database_path(), help="SQLite 数据库位置")
+    parser.add_argument("--db", type=Path, help="临时覆盖 SQLite 数据库位置")
+    parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--selftest", action="store_true", help="运行离线测试")
     args = parser.parse_args(argv)
 
@@ -46,10 +49,30 @@ def main(argv: list[str] | None = None) -> int:
 
     messages: queue.Queue = queue.Queue()
     feed = DemoFeed(messages) if args.simulate else SerialFeed(args.port, messages)
-    store = Store(args.db)
+    path = args.db or default_database_path()
+    try:
+        saved = saved_database_path() if args.db is None and not args.simulate else None
+        if saved is not None:
+            path = saved
+        if args.simulate and args.db is None:
+            path = path.with_name("demo.db")
+        store = Store(path, existing=saved is not None)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        dialog = tk.Tk()
+        dialog.withdraw()
+        try:
+            messagebox.showerror("无法打开饮水数据库",
+                                 f"请确认数据目录仍可访问。\n{path}\n{exc}",
+                                 parent=dialog)
+        finally:
+            dialog.destroy()
+        return 1
     app = None
     try:
-        app = App(store, feed, messages)
+        app = App(store, feed, messages, can_change_data_directory=args.db is None and not args.simulate)
         app.mainloop()
     finally:
         if app is not None and not app._closing:

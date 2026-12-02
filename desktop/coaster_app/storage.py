@@ -4,10 +4,12 @@ from __future__ import annotations
 import csv
 from calendar import monthrange
 from datetime import date, datetime
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import sqlite3
+from tempfile import NamedTemporaryFile
 
 from .model import Settings
 
@@ -17,11 +19,49 @@ def default_database_path() -> Path:
     return base / "SmartCoaster" / "coaster.db"
 
 
+def database_location_file() -> Path:
+    return default_database_path().with_name("database-location.txt")
+
+
+def saved_database_path() -> Path | None:
+    try:
+        path = Path(database_location_file().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if not path.is_absolute():
+        raise ValueError("已保存的数据库路径无效")
+    return path
+
+
+def save_database_path(path: Path) -> None:
+    location = database_location_file()
+    location.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=location.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(str(path).encode("utf-8"))
+        temporary.replace(location)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 class Store:
-    def __init__(self, path: Path):
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(path)
+    def __init__(self, path: Path, *, existing: bool = False):
+        self.path = path.absolute()
+        if existing:
+            self.conn = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(self.path)
+        try:
+            self._init_schema()
+        except Exception:
+            self.conn.close()
+            raise
+
+    def _init_schema(self) -> None:
         self.conn.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self.conn.execute("""CREATE TABLE IF NOT EXISTS drinks (
             id INTEGER PRIMARY KEY, at TEXT NOT NULL, day TEXT NOT NULL,
@@ -31,6 +71,34 @@ class Store:
 
     def close(self) -> None:
         self.conn.close()
+
+    def relocate(self, destination: Path) -> tuple[Store, str]:
+        """Copy the live database and remember its new location after it is ready."""
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = destination.with_name(destination.name + suffix)
+            if sidecar.exists():
+                raise FileExistsError(sidecar)
+        # Exclusive creation prevents replacing an existing history.
+        destination.touch(exist_ok=False)
+        target = None
+        try:
+            target = Store(destination, existing=True)
+            self.conn.backup(target.conn)
+            settings = target.load_settings()
+            image_path = settings.reminder_image_path
+            if image_path and Path(image_path).is_file():
+                from .reminder_image import import_picture
+
+                image, _ = import_picture(Path(image_path), target.path.parent)
+                image_path = str(image)
+                target.save_settings(replace(settings, reminder_image_path=image_path))
+            save_database_path(target.path)
+        except Exception:
+            if target is not None:
+                target.close()
+            destination.unlink(missing_ok=True)
+            raise
+        return target, image_path
 
     def _get(self, key: str):
         row = self.conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()

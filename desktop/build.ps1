@@ -14,7 +14,11 @@ try {
     }
     & conda @pythonArguments smart_coaster.py --selftest
     if ($LASTEXITCODE -ne 0) { throw 'Desktop tests failed; package not built.' }
-    $releaseName = 'SmartCoaster-Windows-x64-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+    $coasterVersion = & conda @pythonArguments smart_coaster.py --version
+    if ($LASTEXITCODE -ne 0 -or $coasterVersion -notmatch '^\d+\.\d+\.\d+$') {
+        throw 'Cannot determine the desktop version.'
+    }
+    $releaseName = "SmartCoaster-v$coasterVersion-Windows-x64-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
     $distributionDirectory = Join-Path $PSScriptRoot ('build\dist\' + $releaseName)
     & conda @pythonArguments -m PyInstaller --noconfirm --clean --distpath $distributionDirectory --workpath build SmartCoaster.spec
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }

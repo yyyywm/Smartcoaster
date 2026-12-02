@@ -10,9 +10,10 @@ import unittest
 from unittest.mock import patch
 from PIL import Image
 
+from coaster_app import __version__
 from coaster_app.displays import monitor_bounds
 from coaster_app.model import Settings
-from coaster_app.storage import Store
+from coaster_app.storage import Store, saved_database_path
 from coaster_app.soft_button import SoftButton
 from coaster_app.transport import DemoFeed
 from coaster_app.ui import App
@@ -79,6 +80,55 @@ class FakeSerialFeed:
 
 
 class ReminderWindowTests(unittest.TestCase):
+    def test_change_storage_directory_keeps_history_and_routes_new_records(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"LOCALAPPDATA": directory}):
+            root = Path(directory)
+            original = root / "旧目录" / "coaster.db"
+            destination = root / "新 数据目录"
+            destination.mkdir()
+            store = Store(original)
+            picture = original.parent / "reminder_images" / "background.png"
+            picture.parent.mkdir()
+            Image.new("RGB", (32, 32)).save(picture)
+            store.save_settings(Settings(cup_tare_g=120, reminder_image_path=str(picture)))
+            now = datetime.now().astimezone()
+            store.add_drink(now, 100, False)
+            store.save_cup_baseline_day(now.date())
+            messages = queue.Queue()
+            app = App(store, FakeSerialFeed("COM7", messages), messages,
+                      can_change_data_directory=True)
+            try:
+                self.assertIn(f"v{__version__}", app.title())
+                app._show_view("records")
+                with patch("coaster_app.ui.filedialog.askdirectory", return_value=str(destination)):
+                    with patch("coaster_app.storage.save_database_path", side_effect=PermissionError), \
+                            patch("coaster_app.ui.messagebox.showerror"):
+                        app._change_data_directory()
+                    self.assertIs(app.store, store)
+                    self.assertFalse((destination / "coaster.db").exists())
+                    self.assertIsNone(saved_database_path())
+                    app._change_data_directory()
+                self.assertEqual(app.data_directory_var.get(), str(destination.resolve()))
+                self.assertEqual(saved_database_path(), app.store.path)
+                app._handle_frame({"event": "drink", "ml": 25}, now)
+                self.assertEqual(app.store.today_totals(now), (125, 0))
+                self.assertEqual(app.store.load_cup_baseline_day(), now.date())
+                new_picture = Path(app.store.load_settings().reminder_image_path)
+                self.assertEqual(new_picture.parent.parent, destination)
+                self.assertEqual(new_picture.read_bytes(), picture.read_bytes())
+                with patch("coaster_app.ui.filedialog.askdirectory", return_value=str(original.parent)):
+                    app._change_data_directory()
+                self.assertEqual(app.store.path, saved_database_path())
+                self.assertIn("目标已有", app.records_status.get())
+            finally:
+                app._shutdown()
+            for path, total in ((original, 100), (saved_database_path(), 125)):
+                reopened = Store(path, existing=True)
+                try:
+                    self.assertEqual(reopened.today_totals(now), (total, 0))
+                finally:
+                    reopened.close()
+
     def test_first_daily_return_never_counts_water_and_restarts_reminder(self):
         # Firmware settles in this order: drink/refill (if any), cup_placed.
         for event, amount, weight in (("drink", 100, 220),

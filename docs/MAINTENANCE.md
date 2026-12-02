@@ -25,7 +25,7 @@ powershell -NoProfile -File desktop/build.ps1 -SkipInstall
 脚本只使用已有环境。`-CondaEnvironment 名称` 可指定其他已有 Conda 环境；不存在时修复环境，不自动改用 base。流程：安装依赖 → 桌面端全测 → PyInstaller GUI EXE → 整理说明、许可和校验 → ZIP。
 
 - `desktop/build/`：分析缓存和中间 EXE，可再生。
-- `desktop/release/SmartCoaster-Windows-x64-日期时间/`：可运行分发目录。
+- `desktop/release/SmartCoaster-v版本-Windows-x64-日期时间/`：可运行分发目录。发布前更新 `desktop/coaster_app/__init__.py` 的 `__version__`，标题栏、`--version` 与包名使用同一个版本号。
 - 同名 `.zip`：用于分发。包内 `SHA256.txt` 校验 EXE，不是 ZIP。
 - `desktop/dist/` 是旧布局，后续不再使用；每次构建使用独立目录，避免覆盖运行中的旧版。
 
@@ -50,7 +50,7 @@ powershell -NoProfile -File desktop/build.ps1 -SkipInstall
 ## 升级、备份和回退
 
 - 先退出再换 EXE。数据库不在程序目录，换程序不会自动删除记录。
-- 完整备份：退出后复制整个 `%LOCALAPPDATA%\SmartCoaster`，包括数据库与 `reminder_images/`。CSV 不含设置和图片，也没有导入恢复功能。
+- 完整备份：退出后复制“数据”页显示的存储目录，包括数据库与 `reminder_images/`。自定义数据库的位置记录在 `%LOCALAPPDATA%\SmartCoaster\database-location.txt`。CSV 不含设置和图片，也没有导入恢复功能。
 - 当前 SQLite 通过 `CREATE TABLE IF NOT EXISTS` 初始化；本次月历未改表结构。以后改表须显式设计迁移和备份。
 - 回退 EXE 前确认数据库兼容，不把个人数据库提交到 Git。
 
